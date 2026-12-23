@@ -82,6 +82,7 @@ class nsAlertsIconListener : public nsISupports {
   bool mAlertHasAction = false;
   bool mAlertIsSilent = false;
   bool mAlertRequiresInteraction = false;
+  nsCString mDesktopEntry;
   nsTArray<RefPtr<nsIAlertAction>> mActions;
 
   static void* libNotifyHandle;

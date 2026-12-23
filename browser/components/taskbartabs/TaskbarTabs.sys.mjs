@@ -216,6 +216,39 @@ export const TaskbarTabs = new (class {
     return this.#registry.findTaskbarTab(...args);
   }
 
+  /**
+   * Synchronously resolves the Linux desktop entry name (without '.desktop')
+   * for a web notification if it matches a pinned Taskbar Tab.
+   *
+   * Returns null immediately if the registry has not finished loading,
+   * Taskbar Tabs are disabled, or the alert is ineligible (private browsing,
+   * non-actionable, non-URL, or unpinned).
+   *
+   * @param {nsIAlertNotification} aAlert - The notification being shown.
+   * @returns {?string} The desktop entry name, or null.
+   */
+  resolveDesktopEntryForAlert(aAlert) {
+    if (!this.#registry) {
+      return null;
+    }
+    if (!Services.prefs.getBoolPref("browser.taskbarTabs.enabled", false)) {
+      return null;
+    }
+    if (!aAlert || aAlert.inPrivateBrowsing || !aAlert.actionable) {
+      return null;
+    }
+    const uri = aAlert.URI;
+    if (!(uri instanceof Ci.nsIURL)) {
+      return null;
+    }
+    const userContextId = aAlert.principal?.userContextId ?? 0;
+    const taskbarTab = this.#registry.findTaskbarTab(uri, userContextId);
+    if (!taskbarTab) {
+      return null;
+    }
+    return TaskbarTabsUtils.getLinuxDesktopEntryForTab(taskbarTab);
+  }
+
   async countTaskbarTabs() {
     await this.#ready;
     return this.#registry.countTaskbarTabs();

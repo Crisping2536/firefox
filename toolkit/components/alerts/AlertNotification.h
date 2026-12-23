@@ -49,6 +49,7 @@ class AlertNotification : public nsIAlertNotification {
   nsTArray<uint32_t> mVibrate;
   nsTArray<RefPtr<nsIAlertAction>> mActions;
   nsString mOpaqueRelaunchData;
+  nsCString mDesktopEntry;
 };
 
 class AlertAction : public nsIAlertAction {

@@ -16,6 +16,7 @@
 #include "mozilla/XREAppData.h"
 #include "mozilla/GRefPtr.h"
 #include "mozilla/GUniquePtr.h"
+#include "mozilla/Services.h"
 
 #include "nsGTKToolkit.h"
 
@@ -222,14 +223,16 @@ nsresult nsAlertsIconListener::ShowAlert(imgIContainer* aImage) {
     notify_notification_set_hint(mNotification, "suppress-sound",
                                  g_variant_new_boolean(mAlertIsSilent));
 
-    // If MOZ_DESKTOP_FILE_NAME variable is set, use it as the application id,
-    // otherwise use gAppData->name
-    if (getenv("MOZ_DESKTOP_FILE_NAME")) {
-      // Send the desktop name to identify the application
-      // The desktop-entry is the part before the .desktop
-      notify_notification_set_hint(
-          mNotification, "desktop-entry",
-          g_variant_new("s", getenv("MOZ_DESKTOP_FILE_NAME")));
+    // Priority order for the desktop-entry hint (without ".desktop" suffix):
+    // 1. Per-notification desktopEntry (e.g. Taskbar Tab web app)
+    // 2. MOZ_DESKTOP_FILE_NAME environment variable override
+    // 3. Default gAppData->remotingName
+    if (!mDesktopEntry.IsEmpty()) {
+      notify_notification_set_hint(mNotification, "desktop-entry",
+                                   g_variant_new("s", mDesktopEntry.get()));
+    } else if (const char* envDesktopFile = getenv("MOZ_DESKTOP_FILE_NAME")) {
+      notify_notification_set_hint(mNotification, "desktop-entry",
+                                   g_variant_new("s", envDesktopFile));
     } else {
       notify_notification_set_hint(
           mNotification, "desktop-entry",
@@ -419,6 +422,12 @@ nsresult nsAlertsIconListener::InitAlert(nsIAlertNotification* aAlert,
         mAlertText.ReplaceSubstring(">"_ns, "&gt;"_ns, mozilla::fallible),
         NS_ERROR_FAILURE);
   }
+
+  if (nsCOMPtr<nsIObserverService> obs =
+          mozilla::services::GetObserverService()) {
+    obs->NotifyObservers(aAlert, "alerts-resolve-desktop-entry", nullptr);
+  }
+  (void)aAlert->GetDesktopEntry(mDesktopEntry);
 
   mAlertCallbacks = aAlertCallbacks;
 

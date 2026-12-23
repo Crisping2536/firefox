@@ -249,6 +249,15 @@ interface nsIAlertNotification : nsISupports
   attribute AString opaqueRelaunchData;
 
   /**
+   * Optional desktop entry ID (without ".desktop" suffix) used by Linux
+   * native notification backends (libnotify) to attribute the notification
+   * to a specific desktop entry, such as a Firefox Taskbar Tab web app.
+   *
+   * On non-Linux platforms, this field is ignored.
+   */
+  attribute AUTF8String desktopEntry;
+
+  /**
    * Retrieves the action object by the action name or null if not.
    *
    * @param aName The action name corresponding to nsIAlertAction.action.

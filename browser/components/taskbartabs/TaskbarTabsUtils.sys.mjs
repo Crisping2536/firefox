@@ -281,6 +281,26 @@ export const TaskbarTabsUtils = {
   _determineNewDesktopEntryName(aTaskbarTabId) {
     return `${lazy.ShellService.getGlibPrgname()}.webapp-${aTaskbarTabId}`;
   },
+
+  /**
+   * Returns the Linux desktop entry name (excluding any directory prefix and
+   * the '.desktop' suffix) for a pinned Taskbar Tab, or null if it has not
+   * been pinned yet or the resulting name is invalid.
+   *
+   * @param {TaskbarTab} aTaskbarTab - The Taskbar Tab to inspect.
+   * @returns {?string} The desktop entry name, or null.
+   */
+  getLinuxDesktopEntryForTab(aTaskbarTab) {
+    if (!aTaskbarTab?.shortcutRelativePath) {
+      return null;
+    }
+    let parts = aTaskbarTab.shortcutRelativePath.split("/");
+    let name = parts[parts.length - 1].replace(/\.desktop$/, "");
+    if (!name || name.includes("/")) {
+      return null;
+    }
+    return name;
+  },
 };
 
 /**

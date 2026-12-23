@@ -31,6 +31,10 @@ category browser-before-ui-startup moz-src:///browser/modules/WindowLock.sys.mjs
 #ifdef XP_WIN
 category browser-before-ui-startup moz-src:///browser/components/shell/StartupOSIntegration.sys.mjs StartupOSIntegration.applyCustomIconOnStartup
 #endif
+#ifdef XP_LINUX
+category browser-idle-startup moz-src:///browser/components/taskbartabs/TaskbarTabsAlerts.sys.mjs TaskbarTabsAlerts.init
+category browser-quit-application-granted moz-src:///browser/components/taskbartabs/TaskbarTabsAlerts.sys.mjs TaskbarTabsAlerts.uninit
+#endif
 #ifdef XP_MACOSX
 category browser-before-ui-startup moz-src:///browser/modules/ASWebAuthSessionService.sys.mjs ASWebAuthSessionService.init
 category browser-idle-startup moz-src:///browser/modules/ASWebAuthSessionService.sys.mjs ASWebAuthSessionService.removeLeftoverEphemeralContainers

@@ -86,6 +86,7 @@ AlertNotification::InitWithObject(nsIAlertNotification* aAlertNotification) {
       }
     }
   };
+  (void)aAlertNotification->GetDesktopEntry(mDesktopEntry);
   return InitId();
 }
 
@@ -303,6 +304,18 @@ AlertNotification::GetOpaqueRelaunchData(nsAString& aOpaqueRelaunchData) {
 NS_IMETHODIMP
 AlertNotification::SetOpaqueRelaunchData(const nsAString& aOpaqueRelaunchData) {
   mOpaqueRelaunchData = aOpaqueRelaunchData;
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+AlertNotification::GetDesktopEntry(nsACString& aDesktopEntry) {
+  aDesktopEntry = mDesktopEntry;
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+AlertNotification::SetDesktopEntry(const nsACString& aDesktopEntry) {
+  mDesktopEntry = aDesktopEntry;
   return NS_OK;
 }
 

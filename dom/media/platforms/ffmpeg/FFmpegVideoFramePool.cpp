@@ -18,6 +18,7 @@
 #  undef DRM_FORMAT_MOD_INVALID
 #endif
 #include <libdrm/drm_fourcc.h>
+#include <sys/stat.h>
 
 #ifdef MOZ_LOGGING
 #  undef DMABUF_LOG
@@ -33,6 +34,29 @@ extern mozilla::LazyLogModule gDmabufLog;
 #define SURFACE_COPY_THRESHOLD (1.0f / 4.0f)
 
 constexpr static VASurfaceID sInvalidFFMPEGSurfaceID = -1;
+constexpr static uint64_t sInvalidDMABufKey = 0;
+
+static uint64_t ComputeDMABufKey(const VADRMPRIMESurfaceDescriptor& aVaDesc) {
+  if (aVaDesc.num_objects == 0) {
+    return sInvalidDMABufKey;
+  }
+  uint64_t key = 0;
+  for (uint32_t i = 0; i < aVaDesc.num_objects; i++) {
+    int fd = aVaDesc.objects[i].fd;
+    if (fd < 0) {
+      return sInvalidDMABufKey;
+    }
+    struct stat st{};
+    if (fstat(fd, &st) != 0 || st.st_ino == 0) {
+      return sInvalidDMABufKey;
+    }
+    uint64_t ino = static_cast<uint64_t>(st.st_ino);
+    key = (i == 0) ? ino
+                   : (key ^ (ino + 0x9e3779b97f4a7c15ULL + (key << 6) +
+                             (key >> 2)));
+  }
+  return key;
+}
 
 namespace mozilla {
 
@@ -41,12 +65,14 @@ RefPtr<layers::Image> VideoFrameSurface<LIBAV_VER>::GetAsImage() {
 }
 
 VideoFrameSurface<LIBAV_VER>::VideoFrameSurface(DMABufSurface* aSurface,
-                                                VASurfaceID aFFMPEGSurfaceID)
+                                                VASurfaceID aFFMPEGSurfaceID,
+                                                uint64_t aDMABufKey)
     : mSurface(aSurface),
       mLib(nullptr),
       mAVHWFrameContext(nullptr),
       mHWAVBuffer(nullptr),
       mFFMPEGSurfaceID(aFFMPEGSurfaceID),
+      mDMABufKey(aDMABufKey),
       mHoldByFFmpeg(false),
       mUsedByRenderer(false),
       mVulkanCopySlotIndex(-1) {
@@ -212,29 +238,41 @@ void VideoFramePool<LIBAV_VER>::FlushFFmpegFrames() {
   MutexAutoLock lock(mSurfaceLock);
   for (const auto& surface : mDMABufSurfaces) {
     surface->mFFMPEGSurfaceID = sInvalidFFMPEGSurfaceID;
+    surface->mDMABufKey = sInvalidDMABufKey;
   }
 }
 
 RefPtr<VideoFrameSurface<LIBAV_VER>> VideoFramePool<
-    LIBAV_VER>::GetFFmpegVideoFrameSurfaceLocked(VASurfaceID aFFMPEGSurfaceID) {
+    LIBAV_VER>::GetFFmpegVideoFrameSurfaceLocked(VASurfaceID aFFMPEGSurfaceID,
+                                                 uint64_t aDMABufKey) {
   MOZ_DIAGNOSTIC_ASSERT(
       aFFMPEGSurfaceID != sInvalidFFMPEGSurfaceID,
       "GetFFmpegVideoFrameSurfaceLocked(): expects valid aFFMPEGSurfaceID");
 
-  // Try to find existing surface by ffmpeg ID. We want to re-use it
-  // to keep matched surface UID / FFmpeg ID.
+  // Match by underlying DMA-BUF inode key when available so drivers that
+  // rotate V4L2 CAPTURE DMA-BUFs across VASurfaceIDs (e.g. qualcomm-iris-vaapi
+  // Direct mode) keep a strict 1:1 mapping between DMABufSurface UID (and thus
+  // NativeLayerWayland's cached wl_buffer) and the backing DMA-BUF object.
   for (auto& surface : mDMABufSurfaces) {
-    if (surface->mFFMPEGSurfaceID == aFFMPEGSurfaceID) {
+    bool matched = (aDMABufKey != sInvalidDMABufKey)
+                       ? (surface->mDMABufKey == aDMABufKey)
+                       : (surface->mFFMPEGSurfaceID == aFFMPEGSurfaceID);
+    if (matched) {
       if (surface->IsUsedByRenderer()) {
         // A re-output frame (e.g. VP9/AV1 show_existing_frame) re-displays an
         // already-decoded frame from the reference buffer, so it can carry the
-        // same surface id as a frame the renderer is still using. When the
-        // matched surface is still in use, detach it from this FFmpeg id and
-        // let the caller allocate a fresh surface instead (as
-        // GetFreeVideoFrameSurfaceLocked does).
+        // same surface id / dmabuf as a frame the renderer is still using.
+        // Detach it and let the caller allocate a fresh surface instead.
         surface->mFFMPEGSurfaceID = sInvalidFFMPEGSurfaceID;
+        surface->mDMABufKey = sInvalidDMABufKey;
         return nullptr;
       }
+      if (surface->mHoldByFFmpeg) {
+        surface->ReleaseVAAPIData(/* aForFrameRecycle */ true);
+      } else {
+        surface->mSurface->ReleaseSurface();
+      }
+      surface->mFFMPEGSurfaceID = aFFMPEGSurfaceID;
       return surface;
     }
   }
@@ -244,7 +282,8 @@ RefPtr<VideoFrameSurface<LIBAV_VER>> VideoFramePool<
 RefPtr<VideoFrameSurface<LIBAV_VER>>
 VideoFramePool<LIBAV_VER>::GetFreeVideoFrameSurfaceLocked() {
   for (auto& surface : mDMABufSurfaces) {
-    if (surface->mFFMPEGSurfaceID != sInvalidFFMPEGSurfaceID) {
+    if (surface->mFFMPEGSurfaceID != sInvalidFFMPEGSurfaceID ||
+        surface->mDMABufKey != sInvalidDMABufKey) {
       continue;
     }
     if (surface->mHoldByFFmpeg) {
@@ -299,7 +338,7 @@ bool VideoFramePool<LIBAV_VER>::ShouldCopySurfaceLocked() {
 
 RefPtr<VideoFrameSurface<LIBAV_VER>>
 VideoFramePool<LIBAV_VER>::GetTargetVideoFrameSurfaceLocked(
-    VASurfaceID aFFmpegSurfaceID, bool aRecycleSurface) {
+    VASurfaceID aFFmpegSurfaceID, uint64_t aDMABufKey, bool aRecycleSurface) {
   RefPtr<DMABufSurfaceYUV> surface;
   RefPtr<VideoFrameSurface<LIBAV_VER>> videoSurface;
 
@@ -308,19 +347,20 @@ VideoFramePool<LIBAV_VER>::GetTargetVideoFrameSurfaceLocked(
     // Copied surfaces are not recycled.
     videoSurface = GetFreeVideoFrameSurfaceLocked();
   } else {
-    // Use FFmpeg ID to find appropriate dmabuf surface. We want to use
-    // the same DMABuf surface for FFmpeg decoded frame (FFmpeg ID).
-    // It allows us to recycle buffers in rendering process.
+    // Use DMA-BUF key / FFmpeg ID to find appropriate dmabuf surface so we
+    // keep a stable DMABufSurface UID per backing DMA-BUF in rendering process.
     MOZ_DIAGNOSTIC_ASSERT(aFFmpegSurfaceID != sInvalidFFMPEGSurfaceID,
                           "Wrong FFMPEGSurfaceID to recycle!");
-    videoSurface = GetFFmpegVideoFrameSurfaceLocked(aFFmpegSurfaceID);
+    videoSurface =
+        GetFFmpegVideoFrameSurfaceLocked(aFFmpegSurfaceID, aDMABufKey);
   }
 
   // Okay, create a new one
   if (!videoSurface) {
     surface = new DMABufSurfaceYUV();
     videoSurface = new VideoFrameSurface<LIBAV_VER>(
-        surface, aRecycleSurface ? aFFmpegSurfaceID : sInvalidFFMPEGSurfaceID);
+        surface, aRecycleSurface ? aFFmpegSurfaceID : sInvalidFFMPEGSurfaceID,
+        aRecycleSurface ? aDMABufKey : sInvalidDMABufKey);
     mDMABufSurfaces.AppendElement(videoSurface);
     DMABUF_LOG("Added new DMABufSurface UID {}", surface->GetUID());
   } else {
@@ -350,10 +390,12 @@ VideoFramePool<LIBAV_VER>::GetVideoFrameSurface(
   VASurfaceID ffmpegSurfaceID = (uintptr_t)aAVFrame->data[3];
   MOZ_DIAGNOSTIC_ASSERT(ffmpegSurfaceID != sInvalidFFMPEGSurfaceID,
                         "Exported invalid FFmpeg surface ID");
-  DMABUF_LOG("Got VA-API DMABufSurface FFMPEG ID 0x{:x}", ffmpegSurfaceID);
+  uint64_t dmabufKey = ComputeDMABufKey(aVaDesc);
+  DMABUF_LOG("Got VA-API DMABufSurface FFMPEG ID 0x{:x} dmabufKey 0x{:x}",
+             ffmpegSurfaceID, dmabufKey);
 
   RefPtr<VideoFrameSurface<LIBAV_VER>> videoSurface =
-      GetTargetVideoFrameSurfaceLocked(ffmpegSurfaceID,
+      GetTargetVideoFrameSurfaceLocked(ffmpegSurfaceID, dmabufKey,
                                        /* aRecycleSurface */ !copySurface);
   RefPtr<DMABufSurfaceYUV> surface = videoSurface->GetDMABufSurface();
 
@@ -367,7 +409,7 @@ VideoFramePool<LIBAV_VER>::GetVideoFrameSurface(
     DMABUF_LOG("  DMABuf texture copy is broken");
     copySurface = mTextureCopyWorks = false;
 
-    videoSurface = GetTargetVideoFrameSurfaceLocked(ffmpegSurfaceID,
+    videoSurface = GetTargetVideoFrameSurfaceLocked(ffmpegSurfaceID, dmabufKey,
                                                     /* aRecycleSurface */ true);
     surface = videoSurface->GetDMABufSurface();
     if (!surface->UpdateYUVData(aVaDesc, aWidth, aHeight,
@@ -595,6 +637,7 @@ VideoFramePool<LIBAV_VER>::GetVideoFrameSurface(AVDRMFrameDescriptor& aDesc,
 
   RefPtr<VideoFrameSurface<LIBAV_VER>> videoSurface =
       GetTargetVideoFrameSurfaceLocked(sInvalidFFMPEGSurfaceID,
+                                       sInvalidDMABufKey,
                                        /* aRecycleSurface */ false);
   RefPtr<DMABufSurfaceYUV> surface = videoSurface->GetDMABufSurface();
 

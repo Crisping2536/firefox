@@ -1363,6 +1363,13 @@ RefPtr<WaylandBuffer> NativeLayerWaylandExternal::BorrowExternalBuffer(
       aBufferSurface.get(), aBufferSurface->GetUID(), aBufferSurface->GetPID(),
       (int)mExternalBuffers.Length());
 
+  // Release completed WaylandBuffer references (and their DMABuf
+  // GlobalRefCount) on all cached holders up front so idle wl_buffer cache
+  // entries don't pin hardware decoder surfaces as IsUsedByRenderer().
+  for (auto& b : mExternalBuffers) {
+    b.CheckForRecycle(aSurfaceLock);
+  }
+
   if (mExternalBuffers.Length() >= sMaxWaylandBufferHolders) {
     for (size_t i = 0; i < mExternalBuffers.Length();) {
       if (mExternalBuffers[i].CheckForRecycle(aSurfaceLock)) {

@@ -439,7 +439,7 @@ class NativeLayerWaylandExternal final : public NativeLayerWayland {
 
   // External buffers (DMABuf) used by this layer.
   // We want to cache and reuse wl_buffer of external images.
-  constexpr static size_t sMaxWaylandBufferHolders = 30;
+  constexpr static size_t sMaxWaylandBufferHolders = 36;
   nsTArray<widget::WaylandBufferHolder> mExternalBuffers;
 };
 

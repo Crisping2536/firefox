@@ -68,7 +68,8 @@ class VideoFrameSurface<LIBAV_VER> {
   NS_INLINE_DECL_THREADSAFE_REFCOUNTING(VideoFrameSurface)
 
   explicit VideoFrameSurface(DMABufSurface* aSurface,
-                             VASurfaceID aFFMPEGSurfaceID);
+                             VASurfaceID aFFMPEGSurfaceID,
+                             uint64_t aDMABufKey = 0);
 
   void SetYUVColorSpace(mozilla::gfx::YUVColorSpace aColorSpace) {
     mSurface->GetAsDMABufSurfaceYUV()->SetYUVColorSpace(aColorSpace);
@@ -131,6 +132,7 @@ class VideoFrameSurface<LIBAV_VER> {
   AVBufferRef* mAVHWFrameContext;
   AVBufferRef* mHWAVBuffer;
   VASurfaceID mFFMPEGSurfaceID;
+  uint64_t mDMABufKey;
   bool mHoldByFFmpeg;
   bool mUsedByRenderer;
   int32_t mVulkanCopySlotIndex;
@@ -162,10 +164,11 @@ class VideoFramePool<LIBAV_VER> {
   // once per decoded frame rather than per surface.
   void UpdateRendererUsageLocked() MOZ_REQUIRES(mSurfaceLock);
   RefPtr<VideoFrameSurface<LIBAV_VER>> GetTargetVideoFrameSurfaceLocked(
-      VASurfaceID aFFmpegSurfaceID, bool aRecycleSurface)
+      VASurfaceID aFFmpegSurfaceID, uint64_t aDMABufKey, bool aRecycleSurface)
       MOZ_REQUIRES(mSurfaceLock);
   RefPtr<VideoFrameSurface<LIBAV_VER>> GetFFmpegVideoFrameSurfaceLocked(
-      VASurfaceID aFFMPEGSurfaceID) MOZ_REQUIRES(mSurfaceLock);
+      VASurfaceID aFFMPEGSurfaceID, uint64_t aDMABufKey)
+      MOZ_REQUIRES(mSurfaceLock);
   RefPtr<VideoFrameSurface<LIBAV_VER>> GetFreeVideoFrameSurfaceLocked()
       MOZ_REQUIRES(mSurfaceLock);
   bool ShouldCopySurfaceLocked() MOZ_REQUIRES(mSurfaceLock);

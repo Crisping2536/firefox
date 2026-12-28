@@ -1573,6 +1573,15 @@ bool DMABufSurfaceYUV::MoveYUVDataImpl(const VADRMPRIMESurfaceDescriptor& aDesc,
   return true;
 }
 
+bool DMABufSurfaceYUV::HasConsistentModifiers() const {
+  for (int i = 1; i < mBufferPlaneCount; i++) {
+    if (mBufferModifiers[i] != mBufferModifiers[0]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool DMABufSurfaceYUV::CreateYUVPlaneGBM(int aPlane, DRMFormat* aFormat) {
   LOGDMABUF(
       "DMABufSurfaceYUV::CreateYUVPlaneGBM() UID %d size %d x %d plane %d",
@@ -1582,29 +1591,69 @@ bool DMABufSurfaceYUV::CreateYUVPlaneGBM(int aPlane, DRMFormat* aFormat) {
 
   MOZ_DIAGNOSTIC_ASSERT(mGbmBufferObject[aPlane] == nullptr);
 
-  if (aFormat && aFormat->UseModifiers()) {
-    LOGDMABUF("    Creating with modifiers from DRMFormat");
-    uint32_t modifiersNum = 0;
-    const uint64_t* modifiers = aFormat->GetModifiers(modifiersNum);
-    mGbmBufferObject[aPlane] = GbmLib::CreateWithModifiers2(
-        device, mWidth[aPlane], mHeight[aPlane], mDrmFormats[aPlane], modifiers,
-        modifiersNum, mGbmBufferFlags);
-    if (mGbmBufferObject[aPlane]) {
+  if (aPlane > 0) {
+    // Wayland linux-dmabuf requires all planes of a buffer to share the same
+    // modifier. Force secondary planes to match plane 0 instead of picking
+    // an unrelated modifier or silently falling back to implicit modifiers.
+    if (mBufferModifiers[0] != DRM_FORMAT_MOD_INVALID) {
+      LOGDMABUF("    Creating plane %d with plane 0 modifier %" PRIx64, aPlane,
+                mBufferModifiers[0]);
+      mGbmBufferObject[aPlane] = GbmLib::CreateWithModifiers2(
+          device, mWidth[aPlane], mHeight[aPlane], mDrmFormats[aPlane],
+          &mBufferModifiers[0], 1, mGbmBufferFlags);
+      if (!mGbmBufferObject[aPlane]) {
+        LOGDMABUF("    Failed to create plane %d with modifier %" PRIx64 ": %s",
+                  aPlane, mBufferModifiers[0], strerror(errno));
+        return false;
+      }
       mBufferModifiers[aPlane] = GbmLib::GetModifier(mGbmBufferObject[aPlane]);
+      if (mBufferModifiers[aPlane] != mBufferModifiers[0]) {
+        LOGDMABUF("    Plane %d modifier %" PRIx64
+                  " differs from plane 0 modifier %" PRIx64,
+                  aPlane, mBufferModifiers[aPlane], mBufferModifiers[0]);
+        GbmLib::Destroy(mGbmBufferObject[aPlane]);
+        mGbmBufferObject[aPlane] = nullptr;
+        mBufferModifiers[aPlane] = DRM_FORMAT_MOD_INVALID;
+        return false;
+      }
+    } else {
+      LOGDMABUF("    Creating plane %d without modifiers to match plane 0",
+                aPlane);
+      mGbmBufferObject[aPlane] =
+          GbmLib::Create(device, mWidth[aPlane], mHeight[aPlane],
+                         mDrmFormats[aPlane], GBM_BO_USE_RENDERING);
+      mBufferModifiers[aPlane] = DRM_FORMAT_MOD_INVALID;
     }
-  } else if (mBufferModifiers[aPlane] != DRM_FORMAT_MOD_INVALID) {
-    LOGDMABUF(
-        "    Creating with modifiers from DMABufSurface mBufferModifiers");
-    mGbmBufferObject[aPlane] = GbmLib::CreateWithModifiers2(
-        device, mWidth[aPlane], mHeight[aPlane], mDrmFormats[aPlane],
-        mBufferModifiers + aPlane, 1, mGbmBufferFlags);
-  }
-  if (!mGbmBufferObject[aPlane]) {
-    LOGDMABUF("    Creating without modifiers");
-    mGbmBufferObject[aPlane] =
-        GbmLib::Create(device, mWidth[aPlane], mHeight[aPlane],
-                       mDrmFormats[aPlane], GBM_BO_USE_RENDERING);
-    mBufferModifiers[aPlane] = DRM_FORMAT_MOD_INVALID;
+  } else {
+    if (aFormat && aFormat->UseModifiers()) {
+      LOGDMABUF("    Creating with modifiers from DRMFormat");
+      uint32_t modifiersNum = 0;
+      const uint64_t* modifiers = aFormat->GetModifiers(modifiersNum);
+      mGbmBufferObject[aPlane] = GbmLib::CreateWithModifiers2(
+          device, mWidth[aPlane], mHeight[aPlane], mDrmFormats[aPlane],
+          modifiers, modifiersNum, mGbmBufferFlags);
+      if (mGbmBufferObject[aPlane]) {
+        mBufferModifiers[aPlane] =
+            GbmLib::GetModifier(mGbmBufferObject[aPlane]);
+      }
+    } else if (mBufferModifiers[aPlane] != DRM_FORMAT_MOD_INVALID) {
+      LOGDMABUF(
+          "    Creating with modifiers from DMABufSurface mBufferModifiers");
+      mGbmBufferObject[aPlane] = GbmLib::CreateWithModifiers2(
+          device, mWidth[aPlane], mHeight[aPlane], mDrmFormats[aPlane],
+          mBufferModifiers + aPlane, 1, mGbmBufferFlags);
+      if (mGbmBufferObject[aPlane]) {
+        mBufferModifiers[aPlane] =
+            GbmLib::GetModifier(mGbmBufferObject[aPlane]);
+      }
+    }
+    if (!mGbmBufferObject[aPlane]) {
+      LOGDMABUF("    Creating without modifiers");
+      mGbmBufferObject[aPlane] =
+          GbmLib::Create(device, mWidth[aPlane], mHeight[aPlane],
+                         mDrmFormats[aPlane], GBM_BO_USE_RENDERING);
+      mBufferModifiers[aPlane] = DRM_FORMAT_MOD_INVALID;
+    }
   }
   if (!mGbmBufferObject[aPlane]) {
     LOGDMABUF("    Failed to create GbmBufferObject: %s", strerror(errno));
@@ -1830,12 +1879,30 @@ bool DMABufSurfaceYUV::UpdateYUVData(mozilla::gl::GLContext* aGLContext,
       return false;
   }
 
-  auto format = GetGlobalDMABufFormats()->GetDRMFormat(mFOURCCFormat);
-  for (int i = 0; i < mBufferPlaneCount; i++) {
-    if (!CreateYUVPlane(aGLContext, i, format)) {
-      return false;
+  auto createPlanes = [&](DRMFormat* aFormat, bool aUseGBMOnly) -> bool {
+    for (int i = 0; i < mBufferPlaneCount; i++) {
+      const bool created = aUseGBMOnly
+                               ? CreateYUVPlaneGBM(i, aFormat)
+                               : CreateYUVPlane(aGLContext, i, aFormat);
+      if (!created || !CreateTexture(aGLContext, i)) {
+        return false;
+      }
     }
-    if (!CreateTexture(aGLContext, i)) {
+    return HasConsistentModifiers();
+  };
+
+  auto format = GetGlobalDMABufFormats()->GetDRMFormat(mFOURCCFormat);
+  if (!createPlanes(format, /* aUseGBMOnly */ false)) {
+    LOGDMABUF(
+        "DMABufSurfaceYUV::UpdateYUVData(): retrying with "
+        "DRM_FORMAT_MOD_LINEAR for consistent plane modifiers");
+    const int planeCount = mBufferPlaneCount;
+    ReleaseTextures();
+    (void)ReleaseDMABuf();
+    mBufferPlaneCount = planeCount;
+    std::fill(std::begin(mBufferModifiers), std::end(mBufferModifiers),
+              DRM_FORMAT_MOD_LINEAR);
+    if (!createPlanes(/* aFormat */ nullptr, /* aUseGBMOnly */ true)) {
       return false;
     }
   }
@@ -2272,9 +2339,25 @@ wl_buffer* DMABufSurfaceYUV::CreateWlBuffer() {
       "DMABufSurfaceYUV::CreateWlBuffer() UID %d format %s size [%d x %d]",
       mUID, GetSurfaceTypeName(), GetWidth(), GetHeight());
 
+  const int planeCount = GetTextureCount();
+  if (planeCount <= 0) {
+    LOGDMABUF("DMABufSurfaceYUV::CreateWlBuffer(): Invalid plane count %d",
+              planeCount);
+    return nullptr;
+  }
+  if (!HasConsistentModifiers()) {
+    gfxCriticalNoteOnce
+        << "DMABufSurfaceYUV::CreateWlBuffer(): Refusing to create wl_buffer "
+           "with mismatched plane modifiers!";
+    for (int i = 0; i < planeCount; i++) {
+      LOGDMABUF("  layer [%d] modifier %" PRIx64, i, mBufferModifiers[i]);
+    }
+    return nullptr;
+  }
+
   struct zwp_linux_buffer_params_v1* params =
       zwp_linux_dmabuf_v1_create_params(dmabuf);
-  for (int i = 0; i < GetTextureCount(); i++) {
+  for (int i = 0; i < planeCount; i++) {
     LOGDMABUF("  layer [%d] modifier %" PRIx64, i, mBufferModifiers[i]);
     zwp_linux_buffer_params_v1_add(
         params, mDmabufFds[i]->GetHandle(), i, mOffsets[i], mStrides[i],

@@ -312,6 +312,7 @@ class DMABufSurfaceYUV final : public DMABufSurface {
   bool CreateTexture(mozilla::gl::GLContext* aGLContext, int aPlane) override;
 
   bool Create(const mozilla::layers::SurfaceDescriptor& aDesc) override;
+  bool HasConsistentModifiers() const;
   bool CreateYUVPlane(mozilla::gl::GLContext* aGLContext, int aPlane,
                       mozilla::widget::DRMFormat* aFormat = nullptr);
   bool CreateYUVPlaneGBM(int aPlane,

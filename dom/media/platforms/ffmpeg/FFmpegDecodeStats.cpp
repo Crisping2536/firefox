@@ -16,7 +16,8 @@ namespace mozilla {
 void FFmpegDecodeStats::DecodeStart() { mDecodeStart = TimeStamp::Now(); }
 
 bool FFmpegDecodeStats::IsDecodingSlow() const {
-  return mDecodedFramesLate > kMaxLateDecodedFrames;
+  return mDecodedFramesLate > kMaxLateDecodedFrames &&
+         mAverageFrameDecodeTime.mean() > mAverageFrameDuration.mean();
 }
 
 void FFmpegDecodeStats::UpdateDecodeTimes(int64_t aDuration) {

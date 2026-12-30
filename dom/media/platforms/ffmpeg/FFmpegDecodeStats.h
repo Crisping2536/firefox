@@ -17,7 +17,8 @@ namespace mozilla {
 // Tracks per-frame decode timing and detects sustained slow decoding.
 // A decoder is considered "slow" when more than kMaxLateDecodedFrames frames
 // have decoded slower than both the current frame duration and the running
-// average frame duration.
+// average frame duration, and the running average decode time also exceeds
+// the running average frame duration.
 class FFmpegDecodeStats {
  public:
   void DecodeStart();
